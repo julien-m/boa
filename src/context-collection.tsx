@@ -5,9 +5,13 @@ import { collectionApi } from "./context-collection-api";
 import { useCollectionLabels } from "./context-collection-labels";
 import {
 	type CodeContext,
+	type CollectionDocument,
 	type CollectionDraft,
+	type CopiedContext,
+	collectionHistoryLimit,
 	collectionLimits,
 	emptyCollection,
+	isCollectionDocument,
 	isCollectionDraft,
 } from "./context-collection-model";
 import { CollectionPanel } from "./context-collection-panel";
@@ -21,6 +25,8 @@ export function ContextCollectionProvider({ children }: { children: ReactNode })
 	const l = useCollectionLabels();
 	const [draft, setDraft] = useState(emptyCollection);
 	const current = useRef(draft);
+	const [history, setHistory] = useState<CopiedContext[]>([]);
+	const currentHistory = useRef(history);
 	const [ready, setReady] = useState(false);
 	const [loadError, setLoadError] = useState(false);
 	const [error, setError] = useState("");
@@ -43,9 +49,13 @@ export function ContextCollectionProvider({ children }: { children: ReactNode })
 			.load()
 			.then((value) => {
 				if (cancelled) return;
-				if (value !== null && !isCollectionDraft(value)) throw new Error("Invalid collection draft");
-				current.current = value ?? emptyCollection();
+				if (value !== null && !isCollectionDocument(value)) throw new Error("Invalid collection document");
+				const document: CollectionDocument = value ?? emptyCollection();
+				const { history: savedHistory = [], ...savedDraft } = document;
+				current.current = savedDraft;
+				currentHistory.current = savedHistory;
 				setDraft(current.current);
+				setHistory(savedHistory);
 				setReady(true);
 				setError("");
 			})
@@ -60,6 +70,8 @@ export function ContextCollectionProvider({ children }: { children: ReactNode })
 		};
 	}, [loadAttempt]);
 	const persist = (next: CollectionDraft) => {
+		const historySnapshot = currentHistory.current;
+		const document = historySnapshot.length ? { ...next, history: historySnapshot } : next;
 		const savingRevision = ++revision.current;
 		unsaved.current = true;
 		setSaving(true);
@@ -68,7 +80,7 @@ export function ContextCollectionProvider({ children }: { children: ReactNode })
 			.then(async () => {
 				if (savingRevision !== revision.current) return;
 				try {
-					await collectionApi.save(next);
+					await collectionApi.save(document);
 					if (savingRevision === revision.current) {
 						unsaved.current = false;
 						setError("");
@@ -112,6 +124,7 @@ export function ContextCollectionProvider({ children }: { children: ReactNode })
 	}, []);
 	const value: Collection = {
 		draft,
+		history,
 		ready,
 		saving,
 		error,
@@ -122,6 +135,23 @@ export function ContextCollectionProvider({ children }: { children: ReactNode })
 		annotate: (context, anchor) =>
 			setAnnotationRequest({ id: crypto.randomUUID(), context: { ...context }, anchor }),
 		change,
+		archiveCopy: (copied) => {
+			// A copy can complete after another control has edited the draft.
+			const next = current.current === copied ? emptyCollection() : current.current;
+			currentHistory.current = [
+				{ id: crypto.randomUUID(), time: Date.now(), draft: copied },
+				...currentHistory.current.slice(0, collectionHistoryLimit - 1),
+			];
+			current.current = next;
+			setDraft(next);
+			setHistory(currentHistory.current);
+			persist(next);
+		},
+		clearHistory: () => {
+			currentHistory.current = [];
+			setHistory(currentHistory.current);
+			persist(current.current);
+		},
 		retry: () => (ready ? persist(current.current) : setLoadAttempt((n) => n + 1)),
 		addText: (context, message, wholeFile) =>
 			change((all) => ({

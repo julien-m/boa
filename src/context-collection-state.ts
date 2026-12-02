@@ -5,11 +5,13 @@ import type {
 	CodeContext,
 	CollectionDraft,
 	CollectionItem,
+	CopiedContext,
 	ImageItem,
 } from "./context-collection-model";
 
 export type Collection = {
 	draft: CollectionDraft;
+	history: CopiedContext[];
 	ready: boolean;
 	saving: boolean;
 	error: string;
@@ -19,6 +21,8 @@ export type Collection = {
 	show: () => void;
 	annotate: (context: CodeContext, anchor?: { top: number; right: number }) => void;
 	change: (update: (draft: CollectionDraft) => CollectionDraft) => void;
+	archiveCopy: (draft: CollectionDraft) => void;
+	clearHistory: () => void;
 	addText: (context: CodeContext, message: string, wholeFile: boolean) => void;
 	addImage: (image: Omit<ImageItem, "id" | "kind" | "annotations">, annotation: Annotation) => void;
 	patchItem: (id: string, update: (item: CollectionItem) => CollectionItem) => void;

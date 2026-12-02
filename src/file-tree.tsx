@@ -24,7 +24,7 @@ interface TreeProps {
 	project: string;
 	path?: string;
 	onOpen: (path: string) => void;
-	onKeepOpen?: (path: string) => void;
+	onKeepOpen?: (path: string, fromDoubleClick?: boolean) => void;
 	selected?: string;
 	repos: RepoStatus[];
 	depth?: number;
@@ -88,7 +88,9 @@ function FileRow({
 					data-testid={`file-${entry.path}`}
 					className={`tree-row ${selected === entry.path ? "selected" : ""}`}
 					style={{ paddingLeft: 12 + depth * 14 }}
-					onClick={handleOpen}
+					onClick={(event) => {
+						if (entry.directory || event.detail < 2) handleOpen();
+					}}
 					onContextMenu={(event) =>
 						options.contextMenu?.(
 							event,
@@ -107,7 +109,7 @@ function FileRow({
 							);
 					}}
 					onDoubleClick={() => {
-						if (!entry.directory) onKeepOpen?.(entry.path);
+						if (!entry.directory) onKeepOpen?.(entry.path, true);
 					}}
 					data-hint={entry.path}
 					aria-expanded={entry.directory ? expanded : undefined}

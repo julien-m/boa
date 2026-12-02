@@ -158,6 +158,8 @@ export const workspaceFr = {
 	},
 	asset: {
 		unavailable: "Aperçu indisponible",
+		opening: "Ouverture avec macOS…",
+		opened: "Ouvert avec macOS",
 		externalHint: "Ouvrez ce fichier dans son application macOS associée.",
 		imageFailed: "Cette image ne peut pas être affichée.",
 		openExternal: "Ouvrir avec macOS",
@@ -346,6 +348,8 @@ export const workspaceEn = {
 	},
 	asset: {
 		unavailable: "Preview unavailable",
+		opening: "Opening with macOS…",
+		opened: "Opened with macOS",
 		externalHint: "Open this file in its associated macOS application.",
 		imageFailed: "This image cannot be displayed.",
 		openExternal: "Open with macOS",

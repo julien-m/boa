@@ -70,6 +70,28 @@
 	padding: 0;
 	list-style: none;
 }
+.collection-history-body,
+.collection-history-list {
+	display: grid;
+	gap: var(--space-sm);
+}
+.collection-history-body {
+	padding-top: var(--space-sm);
+}
+.collection-history-list {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.collection-history-list li {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	align-items: center;
+	gap: var(--space-sm);
+	padding: var(--space-sm);
+	border: 1px solid var(--line);
+	border-radius: 6px;
+}
 .collection-item {
 	display: flex;
 	flex-direction: column;

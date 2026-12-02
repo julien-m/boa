@@ -1,9 +1,10 @@
 import { FileCode2, Folder, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { HistoryRestoration, RecordVisit } from "./app-history";
 import { CodeViewer, disposeReaderModel } from "./code-viewer";
 import { useContextLabels } from "./context-labels";
 import { ContextExplanation, ContextSidebar } from "./context-views";
+import { requestFileOpen } from "./file-asset-preview";
 import { FileBrowser } from "./file-browser";
 import { FileComparisonReader, useFileComparison } from "./file-comparison";
 import { useFileEditing } from "./file-editing";
@@ -12,7 +13,7 @@ import { type FileSpace, spaceEntries } from "./file-workspace-api";
 import { useFileLabels } from "./file-workspace-labels";
 import { useGuidedReading } from "./guided-reading";
 import type { Selection } from "./models";
-import { useReaderSession } from "./use-reader-session";
+import { type ReaderSession, useReaderSession } from "./use-reader-session";
 
 const key = (s: Selection) => JSON.stringify([s.project, s.path]);
 export function FileSpaceView({
@@ -20,17 +21,32 @@ export function FileSpaceView({
 	navigation,
 	onVisit,
 	restoration,
+	readerSeed,
 }: {
 	space: FileSpace;
 	navigation: Selection | null;
 	onVisit?: RecordVisit;
 	restoration?: HistoryRestoration | null;
+	readerSeed?: ReaderSession;
 }) {
 	const l = useFileLabels();
 	const contextLabels = useContextLabels();
 	const entries = spaceEntries(space);
 	const editing = useFileEditing();
-	const [state, setState] = useReaderSession(`space:${space.id}`);
+	const allowedReader = (reader: ReaderSession): ReaderSession => {
+		const tabs = reader.tabs.filter((tab) => entries.includes(tab.project));
+		const selection =
+			reader.selection && entries.includes(reader.selection.project) ? reader.selection : null;
+		return {
+			tabs,
+			selection,
+			preview: tabs.some((tab) => key(tab) === reader.preview) ? reader.preview : null,
+		};
+	};
+	const [state, setState, replaceState, reportView] = useReaderSession(
+		`space:${space.id}`,
+		readerSeed && allowedReader(readerSeed),
+	);
 	const comparison = useFileComparison(state.tabs, state.selection);
 	const opened = useRef<Selection[]>([]);
 	useEffect(() => {
@@ -44,6 +60,7 @@ export function FileSpaceView({
 	const [folders, setFolders] = useState<Record<string, { path: string; requestId: string }>>({});
 	const [contextRoot, setContextRoot] = useState(space.roots[0] ?? entries[0] ?? "");
 	const open = (selection: Selection, keep = false, record = true) => {
+		if (record) selection = requestFileOpen(selection);
 		const value = space.files?.includes(selection.project)
 			? { ...selection, absolutePath: selection.project }
 			: selection;
@@ -70,7 +87,11 @@ export function FileSpaceView({
 		selection: state.selection,
 		navigation: restoration ? null : navigation,
 		onRestore: (value, keep) => open(value, keep, false),
+		restoredPanel: restoration?.reader ? restoration.workspace.contextPanel : undefined,
 	});
+	useLayoutEffect(() => {
+		reportView({ contextRoot, contextPanel: guided.contextPanel });
+	}, [contextRoot, guided.contextPanel, reportView]);
 	useEffect(() => {
 		if (navigation && !restoration) {
 			if (navigation.path.endsWith("/")) {
@@ -96,14 +117,17 @@ export function FileSpaceView({
 	useEffect(() => {
 		if (!restoration) return;
 		const visit = restoration.workspace;
-		if (visit.selection) open(visit.selection, true, false);
+		if (restoration.reader) replaceState(allowedReader(restoration.reader));
+		else if (visit.selection) open(visit.selection, true, false);
 		else setState((current) => ({ ...current, selection: null }));
+		const root = visit.contextRoot ?? visit.selection?.contextRef?.project;
+		if (root && entries.includes(root)) setContextRoot(root);
 		setFolders(
 			Object.fromEntries(
 				entries.map((root) => [
 					root,
 					{
-						path: visit.folder?.root === root ? visit.folder.folder : "",
+						path: visit.folders?.[root] ?? (visit.folder?.root === root ? visit.folder.folder : ""),
 						requestId: String(restoration.id),
 					},
 				]),
@@ -154,6 +178,7 @@ export function FileSpaceView({
 				libraryRoot={entries[0]}
 				fileRoots={space.files}
 				onVisit={onVisit}
+				reportView={reportView}
 				restoration={restoration}
 				onOpen={(value) => open(value)}
 				navigationKey={navigation?.navigationId}
@@ -162,7 +187,13 @@ export function FileSpaceView({
 						{entries.length > 1 && (
 							<label className="context-root-selector">
 								{l.entries}
-								<select value={contextRoot} onChange={(event) => setContextRoot(event.target.value)}>
+								<select
+									value={contextRoot}
+									onChange={(event) => {
+										setContextRoot(event.target.value);
+										onVisit?.({ contextRoot: event.target.value }, true);
+									}}
+								>
 									{entries.map((root) => (
 										<option key={root} value={root}>
 											{root}

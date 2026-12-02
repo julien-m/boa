@@ -67,6 +67,8 @@ export interface Branch {
 	remote: boolean;
 }
 export interface Selection {
+	/** One deliberate opening, retained with its tab so a remount cannot dispatch it again. */
+	externalOpenRequest?: { id: string };
 	/** Explicit OS opens retain their tabs when a batch contains several files. */
 	keepOpen?: boolean;
 	project: string;

@@ -3,7 +3,6 @@
  * then Copier / Préparer le message / Envoyer. The exact preview above is what is sent.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useId, useState } from "react";
 import { useSessionDock } from "./session-dock-state";
 import { useSessionText } from "./session-labels";
@@ -22,11 +21,15 @@ export function ContextSessionTarget({
 	prompt,
 	blockedReason,
 	onPrepared,
+	onCopy,
+	copyDisabled,
 }: {
 	prompt: string;
 	/** Localized reason when the collection cannot be transmitted as text (images, drafts). */
 	blockedReason: string | null;
 	onPrepared: () => void;
+	onCopy: () => void;
+	copyDisabled: boolean;
 }) {
 	const { t, provider, state, error, receipt, reason } = useSessionText();
 	const id = useId();
@@ -139,17 +142,7 @@ export function ContextSessionTarget({
 				<span className="session-feedback" role="status">
 					{notice}
 				</span>
-				<button
-					type="button"
-					className="quiet-button"
-					disabled={!prompt}
-					onClick={() =>
-						void writeText(prompt).then(
-							() => setNotice(t("context.copy")),
-							(value: unknown) => setNotice(String(value)),
-						)
-					}
-				>
+				<button type="button" className="quiet-button" disabled={!prompt || copyDisabled} onClick={onCopy}>
 					{t("context.copy")}
 				</button>
 				<button

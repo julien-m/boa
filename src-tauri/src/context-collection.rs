@@ -5,11 +5,13 @@ use serde_json::Value;
 use std::{
     collections::HashSet,
     fs,
-    io::{Cursor, Read, Write},
+    io::{BufWriter, Cursor, Read, Write},
     path::Path,
 };
 
 const MAX_BYTES: usize = 64 * 1024 * 1024;
+const MAX_HISTORY: usize = 10;
+const MAX_DOCUMENT_BYTES: usize = (1 + MAX_HISTORY) * (MAX_BYTES + 1024);
 const MAX_ITEMS: usize = 100;
 const MAX_IMAGE: usize = 16 * 1024 * 1024;
 
@@ -48,6 +50,36 @@ fn validate_draft(draft: &Value) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_document(document: &Value) -> Result<(), String> {
+    validate_draft(document)?;
+    let Some(history) = document.get("history") else {
+        return Ok(());
+    };
+    let entries = history
+        .as_array()
+        .filter(|entries| entries.len() <= MAX_HISTORY)
+        .ok_or("Invalid context history")?;
+    for entry in entries {
+        if entry
+            .get("id")
+            .and_then(Value::as_str)
+            .is_none_or(|id| id.is_empty() || id.len() > 100)
+            || entry
+                .get("time")
+                .and_then(Value::as_u64)
+                .is_none_or(|time| time > 8_640_000_000_000_000)
+        {
+            return Err("Invalid context history entry".into());
+        }
+        let draft = entry.get("draft").ok_or("Missing copied context")?;
+        if draft.get("history").is_some() {
+            return Err("Nested context history".into());
+        }
+        validate_draft(draft)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn load(path: &Path) -> Result<Option<Value>, String> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
@@ -62,27 +94,26 @@ pub(crate) fn load(path: &Path) -> Result<Option<Value>, String> {
         Err(error) => return Err(error.to_string()),
     };
     let metadata = file.metadata().map_err(|error| error.to_string())?;
-    if !metadata.is_file() || metadata.len() > MAX_BYTES as u64 {
+    if !metadata.is_file() || metadata.len() > MAX_DOCUMENT_BYTES as u64 {
         return Err("Invalid or oversized context draft".into());
     }
     let mut bytes = Vec::new();
-    file.take(MAX_BYTES as u64 + 1)
+    file.take(MAX_DOCUMENT_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| error.to_string())?;
-    if bytes.len() > MAX_BYTES {
+    if bytes.len() > MAX_DOCUMENT_BYTES {
         return Err("Context draft is too large".into());
     }
     let draft = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-    validate_draft(&draft)?;
+    validate_document(&draft)?;
+    if draft.get("history").is_none() && bytes.len() > MAX_BYTES {
+        return Err("Context draft is too large".into());
+    }
     Ok(Some(draft))
 }
 
 pub(crate) fn save(path: &Path, draft: &Value) -> Result<(), String> {
-    validate_draft(draft)?;
-    let bytes = serde_json::to_vec(draft).map_err(|error| error.to_string())?;
-    if bytes.len() > MAX_BYTES {
-        return Err("Context draft is too large".into());
-    }
+    validate_document(draft)?;
     let parent = path.parent().ok_or("Missing app data folder")?;
     fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     let mut temporary =
@@ -95,9 +126,25 @@ pub(crate) fn save(path: &Path, draft: &Value) -> Result<(), String> {
             .set_permissions(fs::Permissions::from_mode(0o600))
             .map_err(|error| error.to_string())?;
     }
-    temporary
-        .write_all(&bytes)
-        .map_err(|error| error.to_string())?;
+    {
+        let mut writer = BufWriter::new(temporary.as_file_mut());
+        serde_json::to_writer(&mut writer, draft).map_err(|error| error.to_string())?;
+        writer.flush().map_err(|error| error.to_string())?;
+    }
+    let limit = if draft.get("history").is_some() {
+        MAX_DOCUMENT_BYTES
+    } else {
+        MAX_BYTES
+    };
+    if temporary
+        .as_file()
+        .metadata()
+        .map_err(|error| error.to_string())?
+        .len()
+        > limit as u64
+    {
+        return Err("Context draft is too large".into());
+    }
     temporary
         .as_file()
         .sync_all()
@@ -241,6 +288,36 @@ mod tests {
                 0o600
             );
         }
+    }
+
+    #[test]
+    fn saves_archive_and_draft_atomically_and_rejects_an_oversized_history() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("context-collection.json");
+        let mut document = json!({"version": 1, "active": false, "instruction": "", "items": []});
+        let archive = (0..MAX_HISTORY)
+            .map(|index| {
+                json!({
+                    "id": index.to_string(),
+                    "time": index,
+                    "draft": {"version": 1, "active": true, "instruction": format!("Review {index}"), "items": []},
+                })
+            })
+            .collect::<Vec<_>>();
+        document["history"] = json!(archive);
+        save(&path, &document).unwrap();
+        assert_eq!(load(&path).unwrap(), Some(document.clone()));
+        let mut invalid = document.clone();
+        invalid["history"]
+            .as_array_mut()
+            .unwrap()
+            .push(archive[0].clone());
+        assert!(save(&path, &invalid).is_err());
+        assert_eq!(load(&path).unwrap(), Some(document.clone()));
+        document.as_object_mut().unwrap().remove("history");
+        document["instruction"] = json!("Current draft");
+        save(&path, &document).unwrap();
+        assert_eq!(load(&path).unwrap(), Some(document));
     }
 
     #[test]

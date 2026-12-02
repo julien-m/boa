@@ -10,13 +10,14 @@ import {
 	RefreshCw,
 	X,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "./api";
 import type { HistoryRestoration, RecordVisit } from "./app-history";
 import { CodeViewer, disposeReaderModel } from "./code-viewer";
 import { useContextLabels } from "./context-labels";
 import { ContextExplanation, ContextSidebar } from "./context-views";
+import { requestFileOpen } from "./file-asset-preview";
 import { FileBrowser } from "./file-browser";
 import { FileComparisonReader, useFileComparison } from "./file-comparison";
 import { useFileEditing } from "./file-editing";
@@ -26,7 +27,7 @@ import { useGuidedReading } from "./guided-reading";
 import type { Layout, Project, Selection, Summary } from "./models";
 import { PanelResizer } from "./panel-resizer";
 import { SessionsView } from "./sessions/sessions-view";
-import { useReaderSession } from "./use-reader-session";
+import { type ReaderSession, useReaderSession } from "./use-reader-session";
 
 const PROJECT_TOOLS = ["git", "sessions"] as const;
 type ProjectTool = (typeof PROJECT_TOOLS)[number];
@@ -40,9 +41,11 @@ export function ProjectView({
 	navigation,
 	onVisit,
 	restoration,
+	readerSeed,
 }: {
 	onVisit?: RecordVisit;
 	restoration?: HistoryRestoration | null;
+	readerSeed?: ReaderSession;
 	navigation: Selection | null;
 	project: Project;
 	summary?: Summary;
@@ -71,7 +74,7 @@ export function ProjectView({
 	const [expandGuidedGit, setExpandGuidedGit] = useState(false);
 	const [forceContextFiles, setForceContextFiles] = useState(false);
 	const containerRef = useRef<HTMLDivElement>(null);
-	const [files, setFiles] = useReaderSession(`project:${project.path}`);
+	const [files, setFiles, replaceFiles, reportView] = useReaderSession(`project:${project.path}`, readerSeed);
 	const { tabs, preview, selection } = files;
 	const comparison = useFileComparison(tabs, selection);
 	const openPaths = useRef(new Set<string>());
@@ -112,6 +115,7 @@ export function ProjectView({
 	);
 	const openFile = useCallback(
 		(value: Selection, keep = false, record = true): void => {
+			if (record) value = requestFileOpen(value);
 			if (record) onVisit?.({ selection: value, library: null, layout: layoutRef.current });
 			setFiles((current) => {
 				const existing = current.tabs.some((tab) => tab.path === value.path);
@@ -138,8 +142,12 @@ export function ProjectView({
 		selection,
 		navigation: restoration ? null : navigation,
 		onRestore: (value, keep) => openFile(value, keep, false),
+		restoredPanel: restoration?.reader ? restoration.workspace.contextPanel : undefined,
 	});
 	const guiding = Boolean(guided.active);
+	useLayoutEffect(() => {
+		reportView({ layout, tool, contextPanel: guided.contextPanel, guidedGitExpanded: expandGuidedGit });
+	}, [layout, tool, guided.contextPanel, expandGuidedGit, reportView]);
 	const effectiveLayout = forceContextFiles && guiding && layout === "git" ? "split" : layout;
 	const dockGit = guiding && effectiveLayout === "split" && !expandGuidedGit;
 	const showGit = tool === "git" && effectiveLayout !== "files" && !dockGit;
@@ -188,10 +196,13 @@ export function ProjectView({
 	}, [navigation, openFile]);
 	useEffect(() => {
 		if (!restoration) return;
-		setForceContextFiles(false);
 		const visit = restoration.workspace;
-		if (visit.selection && !visit.selection.repo) openFile(visit.selection, true, false);
+		setForceContextFiles(Boolean(visit.selection?.contextRef && visit.layout === "git"));
+		if (restoration.reader) replaceFiles(restoration.reader);
+		else if (visit.selection && !visit.selection.repo) openFile(visit.selection, true, false);
 		else setFiles((current) => ({ ...current, selection: visit.selection ?? null }));
+		if (visit.tool) setTool(visit.tool);
+		if (visit.guidedGitExpanded !== undefined) setExpandGuidedGit(visit.guidedGitExpanded);
 		setLayout(visit.layout ?? (visit.selection?.repo ? "split" : "files"));
 		setTreeFolder({ path: visit.folder?.folder ?? "", requestId: String(restoration.id) });
 	}, [restoration, openFile]);
@@ -201,7 +212,7 @@ export function ProjectView({
 		setTool("git");
 		setForceContextFiles(false);
 		setLayout(value);
-		onVisit?.({ layout: value });
+		onVisit?.({ layout: value, tool: "git" });
 		localStorage.setItem("boa-layout", value);
 	};
 	const openTool = (next: ProjectTool): void => {
@@ -210,6 +221,7 @@ export function ProjectView({
 			if (dockGit) setExpandGuidedGit(true);
 		}
 		setTool(next);
+		onVisit?.({ tool: next }, true);
 	};
 	return (
 		<div
@@ -307,6 +319,7 @@ export function ProjectView({
 				<FileWorkspace
 					libraryRoot={project.path}
 					onVisit={onVisit}
+					reportView={reportView}
 					restoration={restoration}
 					onOpen={openFile}
 					navigationKey={navigation?.navigationId}

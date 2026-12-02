@@ -20,7 +20,7 @@ import { fileAnnotationContext, useAnnotationMenu } from "./annotation-menu";
 import { api } from "./api";
 import { contextApi } from "./context-api";
 import { type CodeContext, ContextBubbles } from "./context-bubbles";
-import { FileAssetPreview } from "./file-asset-preview";
+import { FileAssetPreview, recordFirstFilePreview } from "./file-asset-preview";
 import { useFileEditing } from "./file-editing";
 import { localMarkdownLink } from "./markdown-links";
 import { lastMarkdownBookmark, type MarkdownBookmark, MarkdownPreview } from "./markdown-preview";
@@ -59,6 +59,9 @@ export function captureReaderSelection(selection: Selection): Selection {
 		(element) =>
 			element.dataset.readerProject === selection.project && element.dataset.readerPath === selection.path,
 	);
+	return captureReaderSelectionAt(selection, root);
+}
+function captureReaderSelectionAt(selection: Selection, root: HTMLElement | undefined): Selection {
 	const container = root?.querySelector<HTMLElement>('[data-testid="markdown-preview"]');
 	if (container) {
 		const top = container.getBoundingClientRect().top;
@@ -107,6 +110,26 @@ export function captureReaderSelection(selection: Selection): Selection {
 				}
 			: selection.restorePosition,
 	};
+}
+/** Capture only an open, visible reader. A pending navigation can still be showing the previous file. */
+export function captureReadingHistoryPosition(selection: Selection, includeHidden = false): Selection | null {
+	const root = [...readerCaptures.keys()].find(
+		(element) =>
+			element.dataset.readerProject === selection.project &&
+			element.dataset.readerPath === selection.path &&
+			(element.dataset.readerNavigation ?? "") === (selection.navigationId ?? "") &&
+			(includeHidden || element.getBoundingClientRect().height > 0) &&
+			element.querySelector(".monaco-editor, [data-testid='markdown-preview']"),
+	);
+	if (!root) return null;
+	const snapshot = captureReaderSelectionAt(selection, root);
+	if (root.querySelector("[data-testid='markdown-preview']"))
+		return snapshot.markdownRestore ? snapshot : null;
+	return snapshot.restorePosition ? { ...snapshot, markdownRestore: undefined } : null;
+}
+
+function reportReadingPosition(): void {
+	window.dispatchEvent(new Event("boa:reader-position"));
 }
 export const readerModelPath = (project: string, path: string): string =>
 	monaco.Uri.from({ scheme: "boa-file", path: `${project}/${path}` }).toString();
@@ -200,8 +223,18 @@ export function CodeViewer({ selection, compact = false, visible = true, onOpen 
 		};
 	}, [selection]);
 	void selectionVersion;
+	const previewSource = selection && {
+		project: selection.project,
+		path: selection.path,
+		repo: selection.repo,
+		side: selection.side,
+		oldPath: selection.oldPath,
+		hash: selection.hash,
+		base: selection.base,
+		head: selection.head,
+	};
 	const query = useQuery({
-		queryKey: ["preview", selection],
+		queryKey: ["preview", previewSource],
 		queryFn: () => {
 			if (!selection) throw new Error(t("viewer.noFile"));
 			return api.preview(selection);
@@ -210,10 +243,15 @@ export function CodeViewer({ selection, compact = false, visible = true, onOpen 
 		staleTime: 0,
 		refetchOnWindowFocus: false,
 	});
+	const filePreviewReady = !query.isFetching && (query.isSuccess || query.isError);
+	useLayoutEffect(() => {
+		if (filePreviewReady)
+			recordFirstFilePreview(selection?.externalOpenRequest, query.isSuccess ? query.data : null);
+	}, [filePreviewReady, query.data, query.isSuccess, selection?.externalOpenRequest]);
 	const sourceRequested =
 		markdownMode?.key === fileKey
 			? markdownMode.source
-			: Boolean(!isMarkdown && selection?.receiptId && selection.line);
+			: Boolean(selection?.restorePosition || (!isMarkdown && selection?.receiptId && selection.line));
 	const svgSource =
 		query.data?.kind === "image" && /\.svg$/i.test(selection?.path ?? "") && Boolean(query.data.modified);
 	const nonText =
@@ -366,6 +404,7 @@ export function CodeViewer({ selection, compact = false, visible = true, onOpen 
 			tabIndex={0}
 			data-reader-project={selection.project}
 			data-reader-path={selection.path}
+			data-reader-navigation={selection.navigationId}
 			className={`code-viewer ${compact ? "compact" : ""}`}
 			data-testid="code-viewer"
 			onContextMenuCapture={(event) => {
@@ -622,13 +661,19 @@ export function CodeViewer({ selection, compact = false, visible = true, onOpen 
 				query.data &&
 				(nonText ? (
 					<FileAssetPreview
-						key={`${selection.project}/${selection.path}`}
+						key={JSON.stringify([selection.project, selection.path])}
 						preview={query.data}
 						selection={selection}
+						visible={visible}
+						ready={filePreviewReady}
 					/>
 				) : showMarkdown ? (
 					<MarkdownPreview
-						key={`${selection.project}/${selection.path}`}
+						key={JSON.stringify([
+							selection.project,
+							selection.path,
+							selection.markdownRestore && selection.navigationId,
+						])}
 						project={selection.project}
 						path={selection.path}
 						content={query.data.modified}
@@ -720,7 +765,7 @@ export function CodeViewer({ selection, compact = false, visible = true, onOpen 
 							}
 							sideRef.current = side;
 							setSelectionVersion((version) => version + 1);
-							if (navigate && selection.restorePosition) {
+							if (navigate && selection.restorePosition && !draft) {
 								const position = selection.restorePosition;
 								editor.setPosition({ lineNumber: position.line, column: position.column });
 								editor.setScrollPosition({ scrollTop: position.scrollTop, scrollLeft: position.scrollLeft });
@@ -892,7 +937,11 @@ function MonacoContent({
 						if (state) editor.restoreViewState(state);
 						sync.current();
 						editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => save.current());
-						editor.onDidChangeCursorSelection(() => onEditor(editor, "file", false));
+						editor.onDidScrollChange(reportReadingPosition);
+						editor.onDidChangeCursorSelection(() => {
+							reportReadingPosition();
+							onEditor(editor, "file", false);
+						});
 						onEditor(editor, "file", true);
 					}}
 				/>

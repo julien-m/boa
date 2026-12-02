@@ -58,7 +58,8 @@ export const api = {
 		invoke("repository_web_url", { project, repo }),
 	openRepository: (project: string, repo: string): Promise<void> =>
 		invoke("open_repository", { project, repo }),
-	openFile: (project: string, path: string): Promise<void> => invoke("open_file", { project, path }),
+	openFile: (project: string, path: string, automatic = false): Promise<void> =>
+		invoke("open_file", { project, path, automatic }),
 	openProjectFolder: (project: string): Promise<void> => invoke("open_project_folder", { project }),
 	settings: (): Promise<ProjectSettings> => invoke<ProjectSettings>("get_settings").then(settingsLabels),
 	setLanguage: (language: "fr" | "en"): Promise<ProjectSettings> => invoke("set_language", { language }),

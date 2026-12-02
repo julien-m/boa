@@ -32,6 +32,9 @@ export type ImageItem = {
 };
 export type CollectionItem = TextItem | ImageItem;
 export type CollectionDraft = { version: 1; active: boolean; instruction: string; items: CollectionItem[] };
+export type CopiedContext = { id: string; time: number; draft: CollectionDraft };
+export type CollectionDocument = CollectionDraft & { history?: CopiedContext[] };
+export const collectionHistoryLimit = 10;
 export const emptyCollection = (): CollectionDraft => ({
 	version: 1,
 	active: false,
@@ -119,6 +122,27 @@ export function isCollectionDraft(value: unknown): value is CollectionDraft {
 			return true;
 		});
 	});
+}
+export function isCollectionDocument(value: unknown): value is CollectionDocument {
+	if (!isCollectionDraft(value)) return false;
+	if (!("history" in value)) return true;
+	const history = value.history;
+	return (
+		Array.isArray(history) &&
+		history.length <= collectionHistoryLimit &&
+		history.every(
+			(entry) =>
+				record(entry) &&
+				string(entry.id, 100) &&
+				typeof entry.time === "number" &&
+				Number.isSafeInteger(entry.time) &&
+				entry.time >= 0 &&
+				entry.time <= 8.64e15 &&
+				record(entry.draft) &&
+				!("history" in entry.draft) &&
+				isCollectionDraft(entry.draft),
+		)
+	);
 }
 export const isAnnotationDraft = (annotation: Annotation): boolean =>
 	annotation.confirmed === false || !annotation.message.trim();

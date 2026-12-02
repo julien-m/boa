@@ -275,14 +275,15 @@ export function MarkdownPreview({
 		const container = scroll.current;
 		const saved = anchor.current;
 		if (container && saved) {
-			const candidates = [...container.querySelectorAll(saved.tag)].filter(
+			const candidates = (saved.tag ? [...container.getElementsByTagName(saved.tag)] : []).filter(
 				(block) => block.textContent === saved.text,
 			);
 			const top = container.getBoundingClientRect().top;
+			const savedBlockTop = saved.scrollTop + saved.offset;
 			const target = candidates.sort(
 				(a, b) =>
-					Math.abs(a.getBoundingClientRect().top - top + container.scrollTop - saved.scrollTop) -
-					Math.abs(b.getBoundingClientRect().top - top + container.scrollTop - saved.scrollTop),
+					Math.abs(a.getBoundingClientRect().top - top + container.scrollTop - savedBlockTop) -
+					Math.abs(b.getBoundingClientRect().top - top + container.scrollTop - savedBlockTop),
 			)[0];
 			if (target) container.scrollTop += target.getBoundingClientRect().top - top - saved.offset;
 			else container.scrollTop = saved.scrollTop;

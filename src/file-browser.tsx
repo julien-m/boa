@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { type CodeContext, ContextBubbles } from "./context-bubbles";
 import { useContextCollection } from "./context-collection";
+import { requestFileOpen } from "./file-asset-preview";
 import {
 	FileContextMenu,
 	type FileMenuEvent,
@@ -67,6 +68,7 @@ export function FileBrowser({
 	}, [root]);
 	const [contextRequest, setContextRequest] = useState<{ id: string; context: CodeContext }>();
 	const [treeSelection, setTreeSelection] = useState(selected);
+	const treeOpening = useRef<Selection | null>(null);
 	const select = (path: string) =>
 		window.dispatchEvent(new CustomEvent("boa:tree-selection", { detail: { root, path } }));
 	useEffect(() => {
@@ -514,8 +516,23 @@ export function FileBrowser({
 						path={path}
 						repos={repos}
 						selected={treeSelection}
-						onOpen={(p) => openFile({ project: root, path: p })}
-						onKeepOpen={onKeepOpen ? (p) => onKeepOpen({ project: root, path: p }) : undefined}
+						onOpen={(path) => {
+							const selection = requestFileOpen({ project: root, path });
+							treeOpening.current = selection;
+							openFile(selection);
+						}}
+						onKeepOpen={
+							onKeepOpen
+								? (path, fromDoubleClick) => {
+										const opening = treeOpening.current;
+										onKeepOpen(
+											fromDoubleClick && opening?.project === root && opening.path === path
+												? opening
+												: { project: root, path },
+										);
+									}
+								: undefined
+						}
 					/>
 				</TreeOptionsContext.Provider>
 			</div>

@@ -121,7 +121,7 @@ export function ControlHints() {
 				<div ref={tooltip} id={id} role="tooltip" className="control-hint" style={position}>
 					{text}
 				</div>,
-				control.closest("dialog[open]") ?? document.body,
+				control.closest("dialog[open], [popover]") ?? document.body,
 			)
 		: null;
 }
