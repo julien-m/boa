@@ -6,12 +6,13 @@ import {
 	useCallback,
 	useContext,
 	useEffect,
+	useLayoutEffect,
 	useMemo,
 	useRef,
 	useState,
 } from "react";
 import { useTranslation } from "react-i18next";
-import type { HistoryRestoration, RecordVisit } from "./app-history";
+import type { HistoryRestoration, RecordVisit, WorkspaceVisit } from "./app-history";
 import { useContextLabels } from "./context-labels";
 import { useFileLabels } from "./file-workspace-labels";
 import { ImageLibrary } from "./image-library";
@@ -31,19 +32,23 @@ export function FileWorkspace({
 	tree,
 	children,
 	libraryRoot,
+	fileRoots,
 	onOpen,
 	navigationKey,
 	onVisit,
+	reportView,
 	restoration,
 	context,
 	contextVisible = false,
 	onContextVisibleChange,
 }: {
 	onVisit?: RecordVisit;
+	reportView?: (view: WorkspaceVisit) => void;
 	restoration?: HistoryRestoration | null;
 	tree: ReactNode;
 	children: ReactNode;
 	libraryRoot?: string;
+	fileRoots?: readonly string[];
 	onOpen?: (selection: Selection) => void;
 	navigationKey?: string;
 	context?: ReactNode;
@@ -61,6 +66,9 @@ export function FileWorkspace({
 	const libraryRef = useRef(library);
 	libraryRef.current = library;
 	const [scope, setScope] = useState({ root: libraryRoot ?? "", folder: "" });
+	useLayoutEffect(() => {
+		reportView?.({ library: library ? scope : null, treeVisible: showTree });
+	}, [library, scope, showTree, reportView]);
 	const previousRoot = useRef(libraryRoot);
 	const openLibrary = useCallback(
 		(root: string, folder: string) => {
@@ -100,6 +108,7 @@ export function FileWorkspace({
 	useEffect(() => {
 		if (!restoration) return;
 		setLibrary(Boolean(restoration.workspace.library));
+		if (restoration.workspace.treeVisible !== undefined) setShowTree(restoration.workspace.treeVisible);
 		const scope = restoration.workspace.library ?? restoration.workspace.folder;
 		setScope(scope ?? { root: libraryRoot ?? "", folder: "" });
 	}, [restoration]);
@@ -108,10 +117,15 @@ export function FileWorkspace({
 			setShowTree(true);
 			onContextVisibleChange?.(false);
 			setLibrary(false);
+			onVisit?.({ treeVisible: true, contextPanel: false, library: null }, true);
 		};
 		window.addEventListener("boa:reveal-file", reveal);
 		return () => window.removeEventListener("boa:reveal-file", reveal);
-	}, [onContextVisibleChange]);
+	}, [onContextVisibleChange, onVisit]);
+	const changeContext = (visible: boolean) => {
+		onContextVisibleChange?.(visible);
+		onVisit?.({ contextPanel: visible }, true);
+	};
 	const showImage = (path: string, reveal = false) => {
 		onOpen?.({ project: scope.root, path });
 		setLibrary(false);
@@ -133,7 +147,7 @@ export function FileWorkspace({
 										type="button"
 										className={contextVisible ? "" : "active"}
 										aria-pressed={!contextVisible}
-										onClick={() => onContextVisibleChange?.(false)}
+										onClick={() => changeContext(false)}
 									>
 										{contextLabels.files}
 									</button>
@@ -141,7 +155,7 @@ export function FileWorkspace({
 										type="button"
 										className={contextVisible ? "active" : ""}
 										aria-pressed={contextVisible}
-										onClick={() => onContextVisibleChange?.(true)}
+										onClick={() => changeContext(true)}
 										data-testid="toggle-context-views"
 									>
 										{contextLabels.context}
@@ -157,7 +171,10 @@ export function FileWorkspace({
 							aria-label={showTree ? t("project.hideTree") : t("project.showTree")}
 							aria-expanded={showTree}
 							data-hint={showTree ? t("project.hideTree") : t("project.showTree")}
-							onClick={() => setShowTree((value) => !value)}
+							onClick={() => {
+								setShowTree(!showTree);
+								onVisit?.({ treeVisible: !showTree }, true);
+							}}
 						>
 							{showTree ? <PanelLeftClose size={14} /> : <PanelLeftOpen size={14} />}
 						</button>
@@ -207,6 +224,7 @@ export function FileWorkspace({
 								active={library}
 								key={JSON.stringify(scope)}
 								root={scope.root}
+								singleFile={fileRoots?.includes(scope.root)}
 								folder={scope.folder}
 								onOpen={(path) => showImage(path)}
 								onReveal={(path) => showImage(path, true)}

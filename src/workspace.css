@@ -221,6 +221,76 @@ details > summary > span {
 	color: var(--muted);
 	font-size: 11px;
 }
+.reading-history-panel {
+	position: fixed;
+	inset: 48px 24px auto auto;
+	margin: 0;
+	width: min(384px, calc(100vw - 48px));
+	max-height: min(440px, calc(100vh - 64px));
+	overflow: auto;
+	padding: var(--space-sm);
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	background: var(--panel);
+	color: var(--text);
+	box-shadow: 0 8px 24px #0006;
+}
+.reading-history-panel h2,
+.reading-history-panel p {
+	margin: 0;
+	padding: var(--space-sm);
+}
+.reading-history-panel h2 {
+	font-size: 13px;
+}
+.reading-history-heading {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-sm);
+}
+.reading-history-panel p,
+.reading-history-panel li span {
+	color: var(--muted);
+}
+.reading-history-panel ol {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.reading-history-panel li {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	align-items: center;
+	gap: var(--space-sm);
+}
+.reading-history-visit {
+	display: grid;
+	gap: 4px;
+	width: 100%;
+	padding: var(--space-sm);
+	border-radius: 6px;
+	text-align: left;
+	overflow-wrap: anywhere;
+}
+.reading-history-visit:hover:not(:disabled) {
+	background: var(--hover);
+}
+.reading-history-name {
+	display: flex;
+	align-items: center;
+	gap: var(--space-sm);
+}
+.reading-history-name svg {
+	flex: none;
+	color: var(--muted);
+}
+.reading-history-fallback summary {
+	list-style: none;
+}
+.reading-history-fallback .reading-history-panel {
+	z-index: 20;
+}
 .app-content {
 	display: grid;
 	grid-template-columns: 205px minmax(0, 1fr);
@@ -2132,6 +2202,9 @@ span.markdown-expandable {
 .visual-zoom [aria-pressed="true"] {
 	color: var(--blue, #8aafff);
 }
+.visual-zoom-fit[aria-pressed="true"] {
+	background: #688bca40;
+}
 .file-image-stage.image-viewport {
 	display: block;
 	padding: 0;
@@ -2335,6 +2408,15 @@ span.markdown-expandable {
 	color: #9da2ad;
 }
 
+.library-preview-actions {
+	display: flex;
+	padding-inline-end: 8px;
+	border-inline-end: 1px solid #3a3d46;
+}
+.library-preview-actions [aria-expanded="true"] {
+	background: #688bca40;
+}
+
 .library-breadcrumbs {
 	display: flex;
 	flex-wrap: wrap;
@@ -2371,7 +2453,7 @@ span.markdown-expandable {
 	box-shadow: 0 3px 12px #0005;
 	font-size: 12px;
 	line-height: 1.4;
-	white-space: normal;
+	white-space: pre-line;
 	overflow-wrap: anywhere;
 	pointer-events: none;
 }

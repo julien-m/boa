@@ -1,17 +1,60 @@
-/** Bounded native image data; other formats open only after an explicit user action. */
-import { useState } from "react";
+/** Bounded native image data with a one-time macOS handoff for a deliberate file open. */
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "./api";
 import { ImageFileDatesContext, ImageViewer, ImageZoom } from "./image-viewer";
 import { MarkdownExpandButton, MarkdownExpansion } from "./markdown-expand";
 import type { Preview, Selection } from "./models";
 
-export function FileAssetPreview({ preview, selection }: { preview: Preview; selection: Selection }) {
+type OpenRequest = NonNullable<Selection["externalOpenRequest"]>;
+type HandoffStatus = { opening?: boolean; opened?: boolean; error?: string };
+const handoffs = new WeakMap<OpenRequest, { preview: WeakRef<Preview> | null; operation?: Promise<void> }>();
+
+export function requestFileOpen(selection: Selection): Selection {
+	if (selection.externalOpenRequest) return selection;
+	return { ...selection, externalOpenRequest: { id: crypto.randomUUID() } };
+}
+
+export function recordFirstFilePreview(request: OpenRequest | undefined, preview: Preview | null) {
+	if (request && !handoffs.has(request)) handoffs.set(request, { preview: preview && new WeakRef(preview) });
+}
+
+export function FileAssetPreview({
+	preview,
+	selection,
+	visible,
+	ready,
+}: {
+	preview: Preview;
+	selection: Selection;
+	visible: boolean;
+	ready: boolean;
+}) {
 	const { t } = useTranslation("workspace");
 	const [failed, setFailed] = useState<string | null>(null);
-	const [opening, setOpening] = useState(false);
-	const [error, setError] = useState("");
+	const [status, setStatus] = useState<HandoffStatus & { request?: OpenRequest }>({});
 	const image = preview.kind === "image" && preview.dataUrl && failed !== preview.dataUrl;
+	const { externalOpenRequest, project, path } = selection;
+	const handoff = status.request === externalOpenRequest ? status : {};
+	useEffect(() => {
+		if (!externalOpenRequest || !visible || !ready || image) return;
+		const attempt = handoffs.get(externalOpenRequest);
+		if (attempt?.preview?.deref() !== preview) return;
+		let cancelled = false;
+		const operation = (attempt.operation ??= api.openFile(project, path, true));
+		setStatus({ request: externalOpenRequest, opening: true });
+		void operation.then(
+			() => {
+				if (!cancelled) setStatus({ request: externalOpenRequest, opened: true });
+			},
+			(reason: unknown) => {
+				if (!cancelled) setStatus({ request: externalOpenRequest, error: String(reason) });
+			},
+		);
+		return () => {
+			cancelled = true;
+		};
+	}, [externalOpenRequest, image, path, preview, project, ready, visible]);
 	const label = selection.path.split("/").pop() ?? "";
 	return (
 		<div className="file-asset-preview" data-testid="file-asset-preview">
@@ -47,28 +90,39 @@ export function FileAssetPreview({ preview, selection }: { preview: Preview; sel
 				</ImageFileDatesContext.Provider>
 			) : (
 				<div className="file-asset-message" role="status">
-					<h2>{t("asset.unavailable")}</h2>
-					<p>{preview.kind === "image" ? t("asset.imageFailed") : t("asset.externalHint")}</p>
-					{preview.reason && <p>{preview.reason}</p>}
+					<h2>
+						{t(handoff.opening ? "asset.opening" : handoff.opened ? "asset.opened" : "asset.unavailable")}
+					</h2>
+					{!handoff.opening && !handoff.opened && (
+						<>
+							<p>{preview.kind === "image" ? t("asset.imageFailed") : t("asset.externalHint")}</p>
+							{preview.reason && <p>{preview.reason}</p>}
+						</>
+					)}
 				</div>
 			)}
 			<div className="file-asset-actions">
 				<button
 					type="button"
 					data-testid="open-external-file"
-					disabled={opening}
+					disabled={handoff.opening}
 					onClick={() => {
-						setOpening(true);
-						setError("");
-						void api
-							.openFile(selection.project, selection.path)
-							.catch((reason: unknown) => setError(String(reason)))
-							.finally(() => setOpening(false));
+						setStatus({ request: externalOpenRequest, opening: true });
+						const complete = (result: HandoffStatus) =>
+							setStatus((current) =>
+								current.request === externalOpenRequest
+									? { request: externalOpenRequest, ...result }
+									: current,
+							);
+						void api.openFile(project, path).then(
+							() => complete({ opened: true }),
+							(reason: unknown) => complete({ error: String(reason) }),
+						);
 					}}
 				>
 					{t("asset.openExternal")}
 				</button>
-				{error && <p role="alert">{error}</p>}
+				{handoff.error && <p role="alert">{handoff.error}</p>}
 			</div>
 		</div>
 	);

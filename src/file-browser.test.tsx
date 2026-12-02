@@ -30,6 +30,7 @@ vi.mock("./code-viewer", () => ({
 	},
 	disposeReaderModel: () => {},
 	captureReaderSelection: (selection: unknown) => selection,
+	captureReadingHistoryPosition: () => null,
 }));
 vi.mock("./file-editing", () => ({ useFileEditing: () => ({ drafts: {}, draft: () => undefined }) }));
 vi.mock("./git-panel", () => ({ GitPanel: () => null }));

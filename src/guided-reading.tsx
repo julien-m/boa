@@ -12,11 +12,13 @@ export function useGuidedReading({
 	selection,
 	navigation,
 	onRestore,
+	restoredPanel,
 }: {
 	project: string;
 	selection: Selection | null;
 	navigation: Selection | null;
 	onRestore: (selection: Selection, keep: boolean) => void;
+	restoredPanel?: boolean;
 }) {
 	const [contextPanel, setContextPanel] = useState(false);
 	const [preparedViewId, setPreparedViewId] = useState<string>();
@@ -31,8 +33,9 @@ export function useGuidedReading({
 	const view = views.find((item) => item.id === active?.viewId) ?? null;
 	const step = currentContextStep(view, active?.stepId);
 	useEffect(() => {
-		if (active) setContextPanel(true);
-	}, [active?.project, active?.viewId, active?.stepId]);
+		if (restoredPanel !== undefined) setContextPanel(restoredPanel);
+		else if (active) setContextPanel(true);
+	}, [active?.project, active?.viewId, active?.stepId, restoredPanel]);
 	const remember = () => {
 		const original = current.current;
 		if (original && !original.contextRef) {

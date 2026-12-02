@@ -337,7 +337,21 @@ fn passage_file(root: &Path, relative: &str) -> Result<std::path::PathBuf, Strin
         Ok(root.join(relative))
     }
 }
+#[derive(Clone, Copy)]
+pub(crate) enum NavigationOrigin {
+    App,
+    Cli,
+}
+
 pub(crate) fn execute(state: &AppState, request: Request) -> Result<Value, String> {
+    execute_from(state, request, NavigationOrigin::Cli)
+}
+
+pub(crate) fn execute_from(
+    state: &AppState,
+    request: Request,
+    origin: NavigationOrigin,
+) -> Result<Value, String> {
     match request {
         Request::List { project: p } => {
             let root = project(state, &p)?;
@@ -451,7 +465,11 @@ pub(crate) fn execute(state: &AppState, request: Request) -> Result<Value, Strin
                     .into_owned(),
                 passage.start_line,
                 passage.end_line,
-                "CLI".into(),
+                match origin {
+                    NavigationOrigin::App => "BOA",
+                    NavigationOrigin::Cli => "CLI",
+                }
+                .into(),
                 Some(target)
             )?))
         }
@@ -737,18 +755,25 @@ mod tests {
         let mut input = view(&file);
         input.steps[0].passages[0].path = file.file_name().unwrap().to_string_lossy().into_owned();
         let saved = save(&state, input, Some(0)).unwrap();
-        let result = execute(
-            &state,
-            Request::Open {
-                project: saved.project.clone(),
-                id: saved.id.clone(),
-                step_id: None,
-                passage_id: None,
-            },
-        )
-        .unwrap();
         let canonical = file.canonicalize().unwrap().to_string_lossy().into_owned();
-        assert_eq!(result["request"]["file"], canonical);
+        for (origin, source) in [
+            (NavigationOrigin::App, "BOA"),
+            (NavigationOrigin::Cli, "CLI"),
+        ] {
+            let result = execute_from(
+                &state,
+                Request::Open {
+                    project: saved.project.clone(),
+                    id: saved.id.clone(),
+                    step_id: None,
+                    passage_id: None,
+                },
+                origin,
+            )
+            .unwrap();
+            assert_eq!(result["request"]["file"], canonical);
+            assert_eq!(result["request"]["source"], source);
+        }
         let mut bad = saved.clone();
         bad.steps[0].passages[0].path = sibling.file_name().unwrap().to_string_lossy().into_owned();
         assert!(save(&state, bad, Some(1)).is_err());

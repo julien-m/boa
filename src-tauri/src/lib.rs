@@ -246,10 +246,31 @@ async fn read_file(
 }
 
 #[tauri::command]
-async fn open_file(state: NativeState<'_>, project: String, path: String) -> Result<(), String> {
+async fn open_file(
+    state: NativeState<'_>,
+    project: String,
+    path: String,
+    automatic: Option<bool>,
+) -> Result<(), String> {
     work(state.inner().clone(), move |state| {
         let file = files::regular_file(&state.registered(&project)?, &path)?;
-        open_external(&["--", file.to_str().ok_or("Chemin non UTF-8")?])
+        let path = file.to_str().ok_or("Chemin non UTF-8")?;
+        #[cfg(target_os = "macos")]
+        {
+            let application =
+                mac_file_handlers::external_file_application(&file, automatic.unwrap_or(false))?;
+            open_external(&[
+                "-a",
+                application.to_str().ok_or("Chemin non UTF-8")?,
+                "--",
+                path,
+            ])
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = automatic;
+            open_external(&["--", path])
+        }
     })
     .await
 }
@@ -632,7 +653,7 @@ async fn context_views(
 ) -> Result<serde_json::Value, String> {
     let changed = request.mutates();
     let result = work(state.inner().clone(), move |state| {
-        context_views::execute(state, request)
+        context_views::execute_from(state, request, context_views::NavigationOrigin::App)
     })
     .await?;
     if changed {

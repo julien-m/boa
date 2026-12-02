@@ -4,8 +4,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, expect } from "@playwright/test";
+import { version } from "../package.json";
 import type { ContextView, ReaderOpenRequest } from "../src/context-api";
-import type { CollectionDraft } from "../src/context-collection-model";
+import type { CollectionDocument } from "../src/context-collection-model";
 
 async function navigateHistory(direction: "back" | "forward") {
 	await page.evaluate(
@@ -86,7 +87,12 @@ let historyCalls = 0;
 let remoteUrl: string | null = "https://github.com/example/project";
 const openedFolders: string[] = [];
 const openedRepositories: string[] = [];
+const externalOpenings: unknown[] = [];
+let externalFallbackFixture = false;
+let samplePreviewUnavailable = false;
 let clipboard = "";
+let rejectClipboard = false;
+let rejectCollectionSave = false;
 const comparisonRequests: Record<string, unknown>[] = [];
 const finderRequests: Record<string, unknown>[] = [];
 let previewModified = Date.now();
@@ -99,7 +105,7 @@ let summaryGate: Promise<void> | null = null;
 let releaseSummary = (): void => {};
 let exportsCreated = 0;
 let contextViews: ContextView[] = [];
-let collectionDraft: CollectionDraft | null = null;
+let collectionDraft: CollectionDocument | null = null;
 let collectionExport: { prompt: string; images: { name: string; dataUrl: string }[] } | null = null;
 let cancelCollectionExport = false;
 const readerReceipts = new Map<string, { request: ReaderOpenRequest; status: string }>();
@@ -129,6 +135,7 @@ await page.exposeFunction("boaTestInvoke", async (command: string, args: Record<
 	if (command.startsWith("plugin:event|")) return null;
 	if (command === "plugin:deep-link|get_current") return null;
 	if (command === "plugin:clipboard-manager|write_text") {
+		if (rejectClipboard) throw new Error("Clipboard unavailable");
 		clipboard = String(args.text);
 		return null;
 	}
@@ -189,7 +196,7 @@ await page.exposeFunction("boaTestInvoke", async (command: string, args: Record<
 					file: join(view.project, passage.path),
 					line: passage.startLine,
 					endLine: passage.endLine,
-					source: "CLI",
+					source: "BOA",
 					context: { project: view.project, viewId: view.id, stepId: step.id, passageId: passage.id },
 				};
 				const receipt = { request: reader, status: "pending" };
@@ -389,6 +396,7 @@ await page.exposeFunction("boaTestInvoke", async (command: string, args: Record<
 				"crlf.txt",
 				"preview.png",
 				"preview-second.png",
+				...(externalFallbackFixture ? ["clip.mp4"] : []),
 				"captures",
 			].map((name) => ({
 				name,
@@ -403,6 +411,8 @@ await page.exposeFunction("boaTestInvoke", async (command: string, args: Record<
 			savedContent = String(args.content);
 			return null;
 		case "read_file":
+			if (args.path === "clip.mp4" || (samplePreviewUnavailable && args.path === "sample.ts"))
+				return { original: "", modified: "", path: args.path, label: "Lecture seule", kind: "unsupported" };
 			if (args.path === "lf.txt" || args.path === "crlf.txt") {
 				const eol = args.path === "lf.txt" ? "\n" : "\r\n";
 				return { original: "", modified: `première ligne${eol}seconde ligne${eol}`, path: args.path };
@@ -538,13 +548,19 @@ await page.exposeFunction("boaTestInvoke", async (command: string, args: Record<
 		}
 		case "resolve_navigation": {
 			const file = String(args.file);
+			if (fileSpaces.some((space) => space.files?.includes(file)))
+				return { project: file, path: file.split("/").pop() };
 			const path = file.startsWith(`${directory}/`) ? file.slice(directory.length + 1) : "sample.ts";
 			return { project: directory, path: path.replace(/\/+$/, "") === "captures" ? "captures/" : path };
 		}
+		case "open_file":
+			externalOpenings.push(args);
+			return null;
 		case "context_collection_load":
 			return collectionDraft;
 		case "context_collection_save":
-			collectionDraft = structuredClone(args.draft as CollectionDraft);
+			if (rejectCollectionSave) throw new Error("Context storage unavailable");
+			collectionDraft = structuredClone(args.draft as CollectionDocument);
 			return null;
 		case "context_collection_export": {
 			if (cancelCollectionExport) return null;
@@ -610,7 +626,289 @@ await page.addInitScript(() => {
 		emit("boa:filesystem-changed", payload),
 	);
 });
+async function checkReadingHistory() {
+	const assistantOpen = async (file: string) => {
+		const request: ReaderOpenRequest = {
+			requestId: crypto.randomUUID(),
+			file,
+			line: 1,
+			endLine: 1,
+			source: "Codex",
+		};
+		readerReceipts.set(request.requestId, { request, status: "pending" });
+		await page.evaluate((request) => Reflect.get(window, "boaTestEmit")("boa:reader-open", request), request);
+		await expect.poll(() => readerReceipts.get(request.requestId)?.status).toBe("displayed");
+	};
+	const trigger = page.getByTestId("reading-history");
+	const history = page.getByRole("region", { name: "Historique de reprise" });
+	const row = history.getByRole("button", { name: /^BOA QA / });
+	const markdown = page.getByTestId("markdown-preview");
+	const file = page.getByTestId("tab-docs/linked.md");
+	const second = page.getByTestId("tab-config.json");
+
+	await page.getByTestId("open-project-BOA QA").click();
+	await page.getByTestId("layout-files").click();
+	await page.getByTestId("file-sample.ts").click();
+	await trigger.click();
+	await expect(history).toContainText("Les projets et espaces ouverts par une IA apparaîtront ici.");
+	await trigger.click();
+
+	await assistantOpen(join(directory, "docs/linked.md"));
+	await expect(markdown.getByRole("heading", { name: "Document lié" })).toBeVisible();
+	const readingOffset = await markdown.evaluate((element) => {
+		element.scrollTop = Math.round((element.scrollHeight - element.clientHeight) * 0.6);
+		return element.scrollTop;
+	});
+	expect(readingOffset).toBeGreaterThan(0);
+	await assistantOpen(join(directory, "config.json"));
+	await page.getByTestId("toggle-file-tree").click();
+	await expect(second).toHaveAttribute("aria-selected", "true");
+	await page.getByTestId("dashboard-nav").click();
+	await page.reload();
+
+	await trigger.click();
+	await expect(row).toHaveCount(1);
+	await expect(row).toContainText("3 onglets");
+	await row.hover();
+	const preview = history.getByRole("tooltip");
+	await expect(preview).toBeVisible();
+	await expect(preview).toContainText("Fichiers ouverts");
+	for (const path of ["sample.ts", "docs/linked.md", "config.json"])
+		await expect(preview).toContainText(path);
+	await history.getByRole("button", { name: /Effacer la reprise/ }).hover();
+	await row.focus();
+	await expect(preview).toContainText("docs/linked.md");
+	await row.click();
+	await expect(page.getByTestId("tab-sample.ts")).toBeVisible();
+	await expect(file).toBeVisible();
+	await expect(second).toHaveAttribute("aria-selected", "true");
+	await expect(page.getByTestId("toggle-file-tree")).toHaveAttribute("aria-expanded", "false");
+	await file.click();
+	await expect.poll(() => markdown.evaluate((element) => element.scrollTop)).toBe(readingOffset);
+
+	// The resumed active reader and the in-session Back/Forward entry share the same position.
+	await trigger.click();
+	await row.click();
+	await expect(file).toHaveAttribute("aria-selected", "true");
+	const shiftedOffset = await markdown.evaluate((element) => {
+		element.scrollTop += element.clientHeight / 8;
+		return element.scrollTop;
+	});
+	expect(shiftedOffset).toBeGreaterThan(readingOffset);
+	await navigateHistory("back");
+	await navigateHistory("forward");
+	await expect.poll(() => markdown.evaluate((element) => element.scrollTop)).toBe(shiftedOffset);
+
+	await page.getByTestId("markdown-toggle").click();
+	const editor = page.locator(".monaco-editor");
+	const firstVisibleSourceLine = () =>
+		editor.evaluate((element) => {
+			const top = element.getBoundingClientRect().top;
+			return Array.from(element.querySelectorAll(".line-numbers")).find(
+				(line) => line.getBoundingClientRect().bottom > top,
+			)?.textContent;
+		});
+	await expect(editor).toBeVisible();
+	const initialLine = await firstVisibleSourceLine();
+	await editor.hover();
+	await page.mouse.wheel(0, 900);
+	await expect.poll(firstVisibleSourceLine).not.toBe(initialLine);
+	const sourceLine = await firstVisibleSourceLine();
+	expect(Number(sourceLine)).toBeGreaterThan(1);
+	await second.click();
+	await page.reload();
+	await trigger.click();
+	await row.click();
+	await expect(second).toHaveAttribute("aria-selected", "true");
+	await file.click();
+	await expect(editor).toBeVisible();
+	await expect.poll(firstVisibleSourceLine).toBe(sourceLine);
+
+	const singleFile = join(directory, "individuel.md");
+	fileSpaces.push({ id: crypto.randomUUID(), name: "Fichier individuel", roots: [], files: [singleFile] });
+	await assistantOpen(singleFile);
+	await expect(
+		page.getByTestId("file-space-view").getByRole("tab", { name: "individuel.md" }),
+	).toHaveAttribute("aria-selected", "true");
+	await page.reload();
+	await trigger.click();
+	const spaceRow = history.getByRole("button", { name: /^Fichier individuel / });
+	await expect(spaceRow).toContainText("1 onglet");
+	await expect(row).toHaveCount(1);
+	await spaceRow.click();
+	await expect(
+		page.getByTestId("file-space-view").getByRole("tab", { name: "individuel.md" }),
+	).toHaveAttribute("aria-selected", "true");
+
+	await trigger.click();
+	await history.getByRole("button", { name: "Effacer la reprise de BOA QA" }).click();
+	await expect(row).toHaveCount(0);
+	await expect(spaceRow).toHaveCount(1);
+	await trigger.click();
+	await page.getByTestId("dashboard-nav").click();
+	await page.getByTestId("open-project-BOA QA").click();
+	await page.getByTestId("layout-files").click();
+	await page.getByTestId("file-sample.ts").click();
+	await trigger.click();
+	await expect(row).toHaveCount(0);
+	await trigger.click();
+
+	await assistantOpen(join(directory, "config.json"));
+	for (const path of ["config.xml", "config.yaml", "wrangler.toml", "lf.txt"])
+		await assistantOpen(join(directory, path));
+	await trigger.click();
+	await expect(row).toHaveCount(1);
+	await expect(row).toContainText("6 onglets");
+	await row.hover();
+	await expect(preview).toContainText("wrangler.toml");
+	await expect(preview).toContainText("+ 1 autre fichier");
+	await expect(preview).not.toContainText("lf.txt");
+	await history.getByRole("button", { name: "Vider l’historique" }).click();
+	await expect(row).toHaveCount(0);
+	await expect(spaceRow).toHaveCount(0);
+	await page.reload();
+	await trigger.click();
+	await expect(row).toHaveCount(0);
+	await expect(spaceRow).toHaveCount(0);
+	console.log(
+		"PASS: reprise par projet, onglets et volet préservés, positions Markdown/Source et effacement durable.",
+	);
+}
+
+async function checkExternalFallback() {
+	externalFallbackFixture = true;
+	const previousMarkdown = markdownExtra;
+	markdownExtra = `[Lire la vidéo](clip.mp4)\n\n${markdownExtra}`;
+	await page.reload();
+	await page.getByTestId("open-project-BOA QA").click();
+	await page.getByTestId("layout-files").click();
+	await page.getByTestId("file-README.md").click();
+	await page.getByRole("link", { name: "Lire la vidéo" }).click();
+	const asset = page.getByTestId("file-asset-preview");
+	await expect(asset).toContainText("Ouvert avec macOS");
+	expect(externalOpenings).toEqual([{ project: directory, path: "clip.mp4", automatic: true }]);
+	await navigateHistory("back");
+	await expect(page.getByTestId("tab-README.md")).toHaveAttribute("aria-selected", "true");
+	await navigateHistory("forward");
+	await expect(asset).toContainText("Aperçu indisponible");
+	expect(externalOpenings).toHaveLength(1);
+	await page.getByTestId("file-clip.mp4").dblclick({ delay: 120 });
+	await expect(asset).toContainText("Ouvert avec macOS");
+	expect(externalOpenings).toHaveLength(2);
+	await page.getByTestId("file-sample.ts").click();
+	await expect(page.locator(".monaco-editor")).toBeVisible();
+	samplePreviewUnavailable = true;
+	await page.evaluate(
+		(project) => Reflect.get(window, "boaTestFilesystemChanged")({ projects: [project] }),
+		directory,
+	);
+	await expect(asset).toContainText("Aperçu indisponible");
+	expect(externalOpenings).toHaveLength(2);
+	samplePreviewUnavailable = false;
+	markdownExtra = previousMarkdown;
+	externalFallbackFixture = false;
+	console.log(
+		"PASS: MP4 délégué une fois depuis Markdown et après double-clic, aucune relance par retour ou rafraîchissement.",
+	);
+}
+
+async function checkContextHistory() {
+	const image = {
+		id: crypto.randomUUID(),
+		kind: "image" as const,
+		project: directory,
+		path: "preview.png",
+		sourceKey: "preview",
+		dataUrl: `data:image/png;base64,${readFileSync("src-tauri/icons/32x32.png").toString("base64")}`,
+		width: 32,
+		height: 32,
+		annotations: [{ id: crypto.randomUUID(), point: { x: 0.25, y: 0.75 }, message: "Move this" }],
+	};
+	collectionDraft = { version: 1, active: true, instruction: "Review image", items: [image] };
+	await page.reload();
+	await page.getByTestId("collection-indicator").click();
+	const panel = page.getByTestId("collection-panel");
+	const instruction = panel.getByTestId("collection-instruction");
+	const copy = panel.getByTestId("collection-copy");
+	const history = panel.getByTestId("collection-history");
+	rejectCollectionSave = true;
+	await copy.click();
+	await expect(panel.getByRole("alert")).toContainText("Context storage unavailable");
+	await expect(history.getByRole("listitem")).toHaveCount(1);
+	rejectCollectionSave = false;
+	await panel.getByRole("button", { name: "Réessayer" }).click();
+	await expect.poll(() => collectionDraft?.history?.[0].draft.items).toEqual([image]);
+	await page.reload();
+	await page.getByTestId("collection-indicator").click();
+	await history.locator("summary").click();
+	await history.getByRole("button", { name: "Restaurer" }).click();
+	await expect(panel.getByTestId("collection-item").getByRole("textbox")).toHaveValue("Move this");
+	await expect(panel.getByTestId("collection-item").getByRole("img")).toBeVisible();
+	const clear = history.getByRole("button", { name: "Vider l’historique des contextes" });
+	await clear.click();
+	await clear.click();
+	await panel.getByTestId("collection-clear").click();
+	await panel.getByTestId("collection-clear-confirm").click();
+	await instruction.fill("Context 1");
+	rejectClipboard = true;
+	await copy.click();
+	await expect(panel.getByRole("alert")).toContainText("Clipboard unavailable");
+	await expect(instruction).toHaveValue("Context 1");
+	await expect(history.locator("summary")).toHaveText("Contextes copiés · 0");
+	rejectClipboard = false;
+	for (let index = 1; index <= 11; index++) {
+		const text = `Context ${index}`;
+		await instruction.fill(text);
+		await copy.click();
+		await expect(instruction).toHaveValue("");
+		await expect.poll(() => clipboard).toContain(text);
+	}
+	await expect(panel.getByTestId("collection-notice")).toContainText("Contexte copié.");
+	await expect(history.getByRole("listitem")).toHaveCount(10);
+	await expect(history.getByRole("listitem").first()).toContainText("Context 11");
+	await expect(history.getByRole("listitem").last()).toContainText("Context 2");
+	await expect.poll(() => collectionDraft?.history?.length).toBe(10);
+	await page.reload();
+	await page.getByTestId("collection-indicator").click();
+	await history.locator("summary").click();
+	await history.getByRole("listitem").first().getByRole("button", { name: "Restaurer" }).click();
+	await expect(instruction).toHaveValue("Context 11");
+	await expect(history.getByRole("button", { name: "Restaurer" }).last()).toBeDisabled();
+	await clear.click();
+	await history.getByRole("button", { name: "Annuler" }).click();
+	await expect(history.getByRole("listitem")).toHaveCount(10);
+	await clear.click();
+	await clear.click();
+	await expect(history.locator("summary")).toHaveText("Contextes copiés · 0");
+	await expect(instruction).toHaveValue("Context 11");
+	await expect.poll(() => collectionDraft?.history?.length ?? 0).toBe(0);
+	await page.reload();
+	await page.getByTestId("collection-indicator").click();
+	await expect(history.locator("summary")).toHaveText("Contextes copiés · 0");
+	await expect(instruction).toHaveValue("Context 11");
+	console.log(
+		"PASS: échec sans effacement, copie et archivage, dix contextes après relance, reprise et effacement indépendant.",
+	);
+}
+
 try {
+	const scenario = process.env.BOA_UI_SCENARIO;
+	if (scenario === "reading-history" || scenario === "external-fallback" || scenario === "context-history") {
+		registeredProjects = [project];
+		watchError = null;
+		await page.goto(uiUrl);
+		await expect(page.getByRole("contentinfo")).toContainText(`BOA ${version}`);
+		if (scenario === "reading-history") await checkReadingHistory();
+		else if (scenario === "context-history") await checkContextHistory();
+		else await checkExternalFallback();
+		expect(errors).toEqual([]);
+	} else await runSmoke();
+} finally {
+	await browser.close();
+	rmSync(directory, { recursive: true, force: true });
+}
+
+async function runSmoke() {
 	await page.goto(uiUrl);
 	await expect(page.getByTestId("watch-notice")).toBeVisible();
 	await page.getByTestId("dismiss-watch-notice").click();
@@ -1346,11 +1644,13 @@ try {
 	const comparisonFind = fileComparison.locator(".editor.modified .find-widget.visible");
 	await expect(comparisonFind).toBeVisible();
 	await expect(page.getByTestId("reader-navigation")).toHaveCount(0);
-	await comparisonFind.locator(".codicon-widget-close").click();
+	await comparisonFind.getByRole("textbox").first().press("Escape");
+	await expect(comparisonFind).toHaveCount(0);
 	await sampleTab.press("ControlOrMeta+f");
 	await expect(comparisonFind).toBeVisible();
 	await expect(page.getByTestId("reader-navigation")).toHaveCount(0);
-	await comparisonFind.locator(".codicon-widget-close").click();
+	await comparisonFind.getByRole("textbox").first().press("Escape");
+	await expect(comparisonFind).toHaveCount(0);
 	await page.keyboard.press("Escape");
 	await expect(fileComparison).toHaveCount(0);
 	await expect(sampleTab).toBeFocused();
@@ -2005,6 +2305,12 @@ try {
 	await expect(page.locator(".workspace-reader")).toBeHidden();
 	await expect(lightbox.locator("img")).toHaveAttribute("alt", libraryPath);
 	const creation = lightbox.getByTestId("image-file-date-created");
+	const fitImage = lightbox.getByTestId("image-fit");
+	await expect(fitImage).toHaveAttribute("aria-pressed", "true");
+	await fitImage.click();
+	await expect(fitImage).toHaveAttribute("aria-pressed", "false");
+	await fitImage.click();
+	await expect(fitImage).toHaveAttribute("aria-pressed", "true");
 	const modification = lightbox.getByTestId("image-file-date-modified");
 	const expectImageDates = async (path: string) => {
 		const unavailable = path === "preview-second.png";
@@ -2110,6 +2416,18 @@ try {
 	});
 	expect(frames.violations).toEqual([]);
 	expect(frames.sources).toBeGreaterThan(1);
+	await lightbox.getByTestId("library-image-actions").press("ArrowDown");
+	const imageMenu = lightbox.getByRole("menu", { name: "Actions sur l’image", exact: true });
+	await expect(imageMenu).toBeVisible();
+	await expect(imageMenu.getByRole("menuitem").first()).toBeFocused();
+	if (process.env.BOA_QA_OUTPUT)
+		await page.screenshot({ path: join(process.env.BOA_QA_OUTPUT, "library-image-actions.png") });
+	await page.keyboard.press("Escape");
+	await expect(lightbox.getByTestId("library-image-actions")).toBeFocused();
+	await expect(imageMenu).toHaveCount(0);
+	await lightbox.getByTestId("library-image-actions").click();
+	await imageMenu.getByRole("menuitem", { name: "Copier le chemin complet", exact: true }).click();
+	await expect.poll(() => clipboard).toBe(`${directory}/second/${libraryPath}`);
 	await lightbox.locator(".image-viewport").click({ button: "right" });
 	await expect(lightbox.getByRole("menuitem", { name: "Afficher dans Finder", exact: true })).toBeVisible();
 	if (process.env.BOA_QA_OUTPUT)
@@ -2243,7 +2561,9 @@ try {
 	expect(clipboard).toContain("Move the primary control");
 	expect(clipboard).toContain("Change the second image");
 	expect(clipboard).toContain("Review files and image annotations together");
-	expect(collectionDraft!.items).toHaveLength(4);
+	await expect(collectionPanel.getByTestId("collection-item")).toHaveCount(0);
+	await collectionPanel.getByRole("button", { name: "Restaurer", exact: true }).click();
+	await expect.poll(() => collectionDraft?.items.length).toBe(4);
 	cancelCollectionExport = true;
 	await collectionPanel.getByTestId("collection-export").click();
 	await expect(collectionPanel.getByTestId("collection-export")).toBeEnabled();
@@ -2325,7 +2645,8 @@ try {
 	await expect(lightbox.locator("img")).toHaveAttribute("alt", libraryPath);
 	await page.keyboard.press("Escape");
 	await lightbox.getByTestId("image-annotate").click();
-	await lightbox.getByRole("button", { name: "Ouvrir dans Fichiers", exact: true }).click();
+	await lightbox.getByTestId("library-image-actions").click();
+	await lightbox.getByRole("menuitem", { name: "Ouvrir dans Fichiers", exact: true }).click();
 	await expect(page.locator(".workspace-reader")).toBeVisible();
 	await browsers.nth(1).getByTestId("file-preview.png").click({ button: "right" });
 	await page.getByRole("menuitem", { name: "Plein écran", exact: true }).click();
@@ -2702,6 +3023,9 @@ try {
 	await page.getByRole("button", { name: projectSpace.name, exact: true }).click();
 	await expect(page.getByRole("tab", { name: "config.json", exact: true })).toBeVisible();
 	await expect(page.getByRole("tab", { name: "config.xml", exact: true })).toBeVisible();
+
+	await checkExternalFallback();
+
 	await page.getByTestId("dashboard-nav").click();
 	const idleSummaries = summaryCalls;
 	const idleLists = projectListCalls;
@@ -2717,7 +3041,4 @@ try {
 	console.log(
 		"PASS: fichiers, Git, contexte, navigation, réglages, événements natifs, aucun polling, archives/restauration, FR/EN et langue persistée au rechargement. Transport Tauri mocké.",
 	);
-} finally {
-	await browser.close();
-	rmSync(directory, { recursive: true, force: true });
 }

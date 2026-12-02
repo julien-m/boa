@@ -28,13 +28,18 @@ export function CollectionPanel({ onClose }: { onClose: () => void }) {
 	const sessionDock = useOptionalSessionDock();
 	const id = useId();
 	const dialog = useRef<HTMLDialogElement>(null);
+	const historyDetails = useRef<HTMLDetailsElement>(null);
+	const pendingCopy = useRef(false);
 	const [notice, setNotice] = useState("");
 	const [failure, setFailure] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [clearing, setClearing] = useState(false);
+	const [clearingHistory, setClearingHistory] = useState(false);
 	const prompt = collectionPrompt(c.draft, i18n.language.startsWith("en"));
 	const images = c.draft.items.filter((item) => item.kind === "image");
 	const unconfirmed = hasUnconfirmedAnnotations(c.draft);
+	const hasDraft = Boolean(c.draft.items.length || c.draft.instruction.trim());
+	const date = new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" });
 	useEffect(() => {
 		const focused = document.activeElement;
 		const element = dialog.current;
@@ -73,16 +78,25 @@ export function CollectionPanel({ onClose }: { onClose: () => void }) {
 			}),
 		);
 	const copy = async () => {
+		if (!hasDraft || pendingCopy.current) return;
 		if (unconfirmed) {
 			setFailure(l.unconfirmed);
 			return;
 		}
 		setFailure("");
+		setNotice("");
+		setBusy(true);
+		pendingCopy.current = true;
 		try {
 			await writeText(prompt);
-			setNotice(l.copied);
+			c.archiveCopy(c.draft);
+			if (historyDetails.current) historyDetails.current.open = true;
+			setNotice(images.length ? l.copied : l.copiedText);
 		} catch (reason) {
 			setFailure(`${l.copyFailed}: ${String(reason)}`);
+		} finally {
+			pendingCopy.current = false;
+			setBusy(false);
 		}
 	};
 	const exportAll = async () => {
@@ -143,6 +157,78 @@ export function CollectionPanel({ onClose }: { onClose: () => void }) {
 			) : (
 				<>
 					<div className="collection-body">
+						<details ref={historyDetails} data-testid="collection-history">
+							<summary>
+								{l.history} · {c.history.length}
+							</summary>
+							<div className="collection-history-body">
+								{c.history.length === 0 ? (
+									<p>{l.historyEmpty}</p>
+								) : (
+									<>
+										<ol className="collection-history-list">
+											{c.history.map(({ id: entryId, time, draft }) => {
+												const first = draft.items[0];
+												const title =
+													draft.instruction.trim().split("\n")[0]?.slice(0, 100) ||
+													(first?.kind === "text" ? first.context.path : first?.path);
+												return (
+													<li key={entryId}>
+														<div className="collection-source">
+															<strong>{title}</strong>
+															<small>
+																{date.format(time)} · {draft.items.length} {l.elements}
+															</small>
+														</div>
+														<button
+															type="button"
+															className="quiet-button"
+															disabled={busy || hasDraft}
+															title={hasDraft ? l.historyRestoreHint : undefined}
+															onClick={() => mutate(() => c.change(() => draft))}
+														>
+															{l.historyRestore}
+														</button>
+													</li>
+												);
+											})}
+										</ol>
+										{clearingHistory ? (
+											<div className="collection-actions">
+												<span>{l.historyConfirm}</span>
+												<button type="button" disabled={busy} onClick={() => setClearingHistory(false)}>
+													{l.cancel}
+												</button>
+												<button
+													type="button"
+													className="collection-clear-confirm"
+													disabled={busy}
+													onClick={() =>
+														mutate(() => {
+															c.clearHistory();
+															setClearingHistory(false);
+														})
+													}
+												>
+													{l.historyClear}
+												</button>
+											</div>
+										) : (
+											<div className="collection-actions">
+												<button
+													type="button"
+													className="quiet-button"
+													disabled={busy}
+													onClick={() => setClearingHistory(true)}
+												>
+													{l.historyClear}
+												</button>
+											</div>
+										)}
+									</>
+								)}
+							</div>
+						</details>
 						<label className="collection-field" htmlFor={`${id}-instruction`}>
 							{l.instruction}
 							<textarea
@@ -332,7 +418,7 @@ export function CollectionPanel({ onClose }: { onClose: () => void }) {
 								</li>
 							))}
 						</ol>
-						{c.draft.items.length > 0 && (
+						{hasDraft && (
 							<details>
 								<summary>{l.preview}</summary>
 								<pre className="collection-excerpt" data-testid="collection-prompt">
@@ -347,6 +433,8 @@ export function CollectionPanel({ onClose }: { onClose: () => void }) {
 									unconfirmed ? l.unconfirmed : images.length ? t("context.imagesNotSent") : null
 								}
 								onPrepared={onClose}
+								onCopy={() => void copy()}
+								copyDisabled={busy || unconfirmed}
 							/>
 						)}
 					</div>
@@ -438,7 +526,7 @@ export function CollectionPanel({ onClose }: { onClose: () => void }) {
 									type="button"
 									className="primary-button"
 									data-testid="collection-copy"
-									disabled={busy || !c.draft.items.length || unconfirmed}
+									disabled={busy || !hasDraft || unconfirmed}
 									onClick={() => void copy()}
 								>
 									<Copy size={14} />

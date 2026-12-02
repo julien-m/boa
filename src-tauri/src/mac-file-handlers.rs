@@ -177,6 +177,45 @@ fn bundle_id(path: &Path) -> Option<String> {
     })
 }
 
+pub(crate) fn external_file_application(file: &Path, automatic: bool) -> Result<PathBuf, String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    if automatic {
+        let permissions = std::fs::metadata(file)
+            .map_err(|error| error.to_string())?
+            .permissions();
+        let active_type = autoreleasepool(|_| {
+            let Some(extension) = file.extension().and_then(|value| value.to_str()) else {
+                return false;
+            };
+            if extension.eq_ignore_ascii_case("command") {
+                return true;
+            }
+            let Some(kind) = UTType::typeWithFilenameExtension(&NSString::from_str(extension))
+            else {
+                return false;
+            };
+            [
+                "public.executable",
+                "public.script",
+                "com.apple.installer-package-archive",
+            ]
+            .iter()
+            .filter_map(|id| UTType::typeWithIdentifier(&NSString::from_str(id)))
+            .any(|active| kind.conformsToType(&active))
+        });
+        if active_type || permissions.mode() & 0o111 != 0 {
+            return Err("Ce fichier nécessite une ouverture manuelle".into());
+        }
+    }
+
+    let app = application(file).ok_or("Aucune application macOS associée à ce fichier")?;
+    if bundle_id(&app).as_deref() == Some(BUNDLE_ID) {
+        return Err("Boa est déjà l’application macOS associée à ce fichier".into());
+    }
+    Ok(app)
+}
+
 fn matches(path: Option<&Path>, target: Option<&Path>) -> bool {
     match (path, target) {
         (Some(path), Some(target)) => path
@@ -506,6 +545,25 @@ pub(crate) async fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_handoff_requires_a_manual_action_for_executables() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let command = directory.path().join("example.command");
+        let executable = directory.path().join("example");
+        std::fs::write(&command, b"#!/bin/sh\n").unwrap();
+        std::fs::write(&executable, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        for file in [command, executable] {
+            assert_eq!(
+                external_file_application(&file, true).unwrap_err(),
+                "Ce fichier nécessite une ouverture manuelle"
+            );
+        }
+    }
+
     #[test]
     fn timeout_does_not_release_an_outstanding_os_confirmation() {
         let gate = Arc::new(ConfirmationGate::default());

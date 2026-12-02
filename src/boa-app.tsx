@@ -26,12 +26,14 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { ErrorBoundary } from "react-error-boundary";
 import { useTranslation } from "react-i18next";
+import { version } from "../package.json";
 import { api } from "./api";
 import { type AppLocation, navigationVisit, useAppHistory } from "./app-history";
-import { captureCurrentReaderSelection } from "./code-viewer";
+import { captureCurrentReaderSelection, captureReadingHistoryPosition } from "./code-viewer";
 import { resolveContextPassage } from "./context-anchors";
 import { contextApi, type ReaderOpenRequest } from "./context-api";
 import { CollectionIndicator } from "./context-collection";
+import { requestFileOpen } from "./file-asset-preview";
 import { DraftIndicator } from "./file-editing";
 import { FileSearchPanel } from "./file-search-panel";
 import { FileSpaceView } from "./file-space-view";
@@ -45,6 +47,7 @@ import { subscribeNativeOpenings } from "./native-openings";
 import { localizeNativeText } from "./native-text";
 import { parseNavigation } from "./navigation";
 import { ProjectView } from "./project-view";
+import { ReadingHistory } from "./reading-history";
 import { rememberReadingReturn } from "./reading-return";
 import { SearchInput } from "./search-input";
 import { installSearchShortcuts } from "./search-shortcuts";
@@ -53,11 +56,14 @@ import { SessionDock } from "./sessions/session-dock";
 import { useSessionDock } from "./sessions/session-dock-state";
 import { SessionsView } from "./sessions/sessions-view";
 import { SettingsView } from "./settings-view";
+import { captureWorkspaceReader } from "./use-reader-session";
 import "./workspace.css";
 import "./app-notices.css";
 import "./sessions/sessions.css";
 
 const DISMISSED_WATCH_ERROR_KEY = "boa-dismissed-watch-error";
+const assistantSources = new Set(["codex", "claude", "cursor"]);
+const isAssistantNavigation = (source: string) => assistantSources.has(source.trim().toLowerCase());
 
 export default function App() {
 	const { t } = useTranslation("dashboard");
@@ -70,7 +76,7 @@ export default function App() {
 		queryKey: ["projects"],
 		queryFn: api.projects,
 	});
-	const history = useAppHistory();
+	const history = useAppHistory(captureReadingHistoryPosition, captureWorkspaceReader);
 	const settingsOpen = history.location.view === "settings";
 	const visitView = (location: AppLocation) => {
 		if (
@@ -279,13 +285,16 @@ export default function App() {
 					keepOpen: true,
 					navigationId: request.requestId,
 				};
-				history.visit({
-					view: containing ? "space" : "project",
-					root: target.project,
-					space: containing?.id,
-					workspace: navigationVisit(next),
-					request: next,
-				});
+				history.visit(
+					{
+						view: containing ? "space" : "project",
+						root: target.project,
+						space: containing?.id,
+						workspace: navigationVisit(next),
+						request: requestFileOpen(next),
+					},
+					isAssistantNavigation(request.source) || Boolean(request.context && request.source === "CLI"),
+				);
 				setNavigation({
 					...target,
 					line,
@@ -339,19 +348,22 @@ export default function App() {
 					await client.invalidateQueries({ queryKey: ["projects"] });
 					if (request.document) await client.invalidateQueries({ queryKey: ["file-workspace"] });
 					if (disposed || (pausedRef.current && !request.document)) return;
-					history.visit({
-						view: containing ? "space" : "project",
-						root: target.project,
-						space: containing?.id,
-						workspace: navigationVisit({ ...target, line: request.line, endLine: request.endLine }),
-						request: {
-							...target,
-							line: request.line,
-							endLine: request.endLine,
-							keepOpen: true,
-							navigationId: crypto.randomUUID(),
+					history.visit(
+						{
+							view: containing ? "space" : "project",
+							root: target.project,
+							space: containing?.id,
+							workspace: navigationVisit({ ...target, line: request.line, endLine: request.endLine }),
+							request: requestFileOpen({
+								...target,
+								line: request.line,
+								endLine: request.endLine,
+								keepOpen: true,
+								navigationId: crypto.randomUUID(),
+							}),
 						},
-					});
+						!request.document && isAssistantNavigation(request.source),
+					);
 					setNavigation({
 						...target,
 						line: request.line,
@@ -462,7 +474,10 @@ export default function App() {
 					root: target.project,
 					space: containing?.id,
 					workspace: navigationVisit(target),
-					request: { ...target, navigationId: crypto.randomUUID() },
+					request:
+						event.type === "boa:open-file"
+							? requestFileOpen({ ...target, navigationId: crypto.randomUUID() })
+							: { ...target, navigationId: crypto.randomUUID() },
 				});
 				setNavigation({ ...target, source: "BOA", navigationId: crypto.randomUUID() });
 			};
@@ -615,6 +630,16 @@ export default function App() {
 					<span className="muted">{t("projectSpace")}</span>
 				</div>
 				<div className="titlebar-right">
+					<ReadingHistory
+						visits={history.readingVisits}
+						onOpen={history.openReading}
+						onForget={history.forgetReading}
+						workspaceName={(location) =>
+							location.view === "project"
+								? ordered.find((project) => project.path === location.root)?.name
+								: workspace.data?.spaces.find((space) => space.id === location.space)?.name
+						}
+					/>
 					<SessionAttention />
 					<CollectionIndicator />
 					<DraftIndicator />
@@ -850,7 +875,7 @@ export default function App() {
 											root: hit.project,
 											space: containing?.id,
 											workspace: navigationVisit(target),
-											request: target,
+											request: requestFileOpen(target),
 										});
 										setNavigation({
 											project: hit.project,
@@ -887,6 +912,7 @@ export default function App() {
 							space={activeSpace}
 							onVisit={history.record}
 							restoration={history.restoration}
+							readerSeed={history.location.readerSeed}
 							navigation={
 								history.location.request &&
 								spaceEntries(activeSpace).includes(history.location.request.project)
@@ -944,6 +970,7 @@ export default function App() {
 								project={selected}
 								onVisit={history.record}
 								restoration={history.restoration}
+								readerSeed={history.location.readerSeed}
 								summary={selectedSummary?.data}
 								pending={selectedSummary?.isFetching ?? false}
 								error={selectedSummary?.error ? String(selectedSummary.error) : undefined}
@@ -1094,7 +1121,7 @@ export default function App() {
 							status: scanning ? t("statusScanning") : t("statusLocalRead"),
 						})}
 				</span>
-				<span>{t("readOnly")}</span>
+				<span>{t("readOnly", { version })}</span>
 			</footer>
 		</div>
 	);

@@ -21,6 +21,10 @@ const englishText: Record<string, string> = {
 	"Format d’image non pris en charge.": "Unsupported image format.",
 	"Aucun dépôt distant web configuré": "No web remote configured",
 	"Ouverture impossible": "Unable to open",
+	"Ce fichier nécessite une ouverture manuelle": "Open this file manually.",
+	"Aucune application macOS associée à ce fichier": "No macOS app is associated with this file.",
+	"Boa est déjà l’application macOS associée à ce fichier":
+		"Boa is already the default macOS app for this file.",
 	"Lien BOA inconnu": "Unknown BOA link",
 	"Chemin ou lignes invalides dans le lien BOA": "Invalid path or lines in the BOA link",
 	"Langue non prise en charge": "Unsupported language",
